@@ -1,0 +1,68 @@
+# Le workflow modèle de l'hébergement : construit chaque image du site, l'essaie comme le
+# VPS la lance, et la range au registre de GitHub, où le VPS vient la chercher.
+#
+# À remplir : une ligne de matrix par image. health et tmpfs sont ceux de la fiche.
+name: Images
+on:
+  push:
+    branches: [main]
+  # Chaque semaine, même sans changement : une image garde sinon les failles de sa base.
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: images
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        include:
+          - name: pages
+            context: .
+            health: curl --fail --silent http://127.0.0.1:8080/sante
+            tmpfs: /tmp
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Son nom au registre
+        env:
+          NAME: ${{ matrix.name }}
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}/$NAME:latest" >>"$GITHUB_ENV"
+
+      - name: La construire, sur sa base du jour
+        env:
+          CONTEXT: ${{ matrix.context }}
+        run: docker build --pull --no-cache --file "$CONTEXT/Containerfile" --tag "$IMAGE" "$CONTEXT"
+
+      - name: L'essayer verrouillée, saine, sous un identifiant que le VPS accepte
+        env:
+          HEALTH: ${{ matrix.health }}
+          TMPFS: ${{ matrix.tmpfs }}
+        run: |
+          options=(--read-only --cap-drop ALL --security-opt no-new-privileges)
+          for folder in $TMPFS; do options+=(--tmpfs "$folder"); done
+          docker run --detach --name essai "${options[@]}" "$IMAGE"
+          for _ in {1..30}; do
+              docker exec essai sh -c "$HEALTH" && healthy=yes && break
+              sleep 1
+          done
+          docker logs essai
+          [ "${healthy:-}" = yes ] || { echo "::error::l'image ne devient pas saine"; exit 1; }
+          highest=$(docker top essai -eo uid | tail --lines=+2 | sort --numeric-sort | tail --lines=1)
+          echo "identifiant le plus élevé : $highest"
+          [ "$highest" -le 1023 ] || { echo "::error::l'image tourne sous $highest, au-delà de 1023"; exit 1; }
+
+      - name: La ranger
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<<"$TOKEN"
+          docker push "$IMAGE"
