@@ -56,7 +56,7 @@ jobs:
           done
           docker logs essai
           [ "${healthy:-}" = yes ] || { echo "::error::l'image ne devient pas saine"; exit 1; }
-          highest=$(docker top essai -eo uid | tail --lines=+2 | sort --numeric-sort | tail --lines=1)
+          highest=$(docker top essai -eo pid,uid | awk 'NR > 1 { print $2 }' | sort --numeric-sort | tail --lines=1)
           echo "identifiant le plus élevé : $highest"
           [ "$highest" -le 1023 ] || { echo "::error::l'image tourne sous $highest, au-delà de 1023"; exit 1; }
 
